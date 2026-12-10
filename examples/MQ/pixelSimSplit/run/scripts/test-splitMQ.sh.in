@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+
+set -e
+
+source @CMAKE_BINARY_DIR@/config.sh -p
+
+# Define Parameters ###########################################################
+INPUT_EVENTS="100"
+INPUT_EVENTS_OPT="--nof-events $INPUT_EVENTS"
+CHUNK_SIZE="--chunk-size 10"
+DATA_FILE="@splitmc_file_location@/MQ.simulation_@pixel_simulation_engine@.data.root"
+DATA_FILE_OPT="--file-name $DATA_FILE"
+PARS_FILE="--output-name @splitmc_file_location@/MQ.simulation_@pixel_simulation_engine@.pars.root"
+DETECTOR_LIB="--detector-library @CMAKE_BINARY_DIR@/lib/libExPixel.@example_library_extension@"
+RUNNING_MODE="--running-mode pp"
+TRANSPORT_NAME="--transport-name @pixel_simulation_engine@"
+COMMON_OPTS="--transport zeromq --severity debug --control static --color false"
+
+# Declare Channels ############################################################
+# NOTE: plain scalar variables are used instead of bash-4 associative arrays so
+# that the script also runs under the stock macOS bash (3.2).
+CH_NAME_PRIMARIES="primariesChannel"
+CH_ADDR_PRIMARIES="ipc://${CH_NAME_PRIMARIES}"
+CHANNEL_PRIMARIES="--channel-config name=${CH_NAME_PRIMARIES},address=${CH_ADDR_PRIMARIES},rateLogging=1"
+
+CH_NAME_DATA="data#all#"
+CH_ADDR_DATA="ipc://dataAll"
+CHANNEL_DATA="--channel-config name=${CH_NAME_DATA},address=${CH_ADDR_DATA},rateLogging=1"
+
+CH_NAME_DATAOUT="dataOut"
+CH_ADDR_DATAOUT="ipc://${CH_NAME_DATAOUT}"
+CHANNEL_DATAOUT="--channel-config name=${CH_NAME_DATAOUT},address=${CH_ADDR_DATAOUT},rateLogging=1"
+
+CH_NAME_UPDATE="updateChannel"
+CH_ADDR_UPDATE="ipc://${CH_NAME_UPDATE}"
+CHANNEL_UPDATE="--channel-config name=${CH_NAME_UPDATE},address=${CH_ADDR_UPDATE},rateLogging=1"
+
+CH_NAME_ACK="ack"
+CH_ADDR_ACK="ipc://${CH_NAME_ACK}"
+CHANNEL_ACK="--channel-config name=${CH_NAME_ACK},address=${CH_ADDR_ACK},rateLogging=1"
+
+# Declare Devices ############################################################
+# Order defines the start order; the corresponding command line is stored in
+# the scalar variable CMD_<device> and its pid in PID_<device>.
+DEVICES_LIST="GENERATOR TRANSPORTER MERGER FILESINK PARMQSERVER"
+
+set -x
+CMD_GENERATOR="@splitmc_bin_location@/pixel-sim-gen --id generator \
+  --ack-channel ${CH_NAME_ACK} ${CHANNEL_ACK},type=pull,method=bind \
+  ${CHANNEL_PRIMARIES},type=push,method=bind \
+  $CHUNK_SIZE $INPUT_EVENTS_OPT $RUNNING_MODE $COMMON_OPTS"
+
+CMD_TRANSPORTER="@splitmc_bin_location@/pixel-sim-transport --id transporter \
+  ${CHANNEL_DATA},type=push,method=connect \
+  ${CHANNEL_PRIMARIES},type=pull,method=connect \
+  ${CHANNEL_UPDATE},type=req,method=connect \
+  $DETECTOR_LIB $RUNNING_MODE $TRANSPORT_NAME $COMMON_OPTS"
+
+CMD_MERGER="@splitmc_bin_location@/pixel-sim-chunk-merger --id merger \
+  --in-channel ${CH_NAME_DATA} ${CHANNEL_DATA},type=pull,method=bind \
+  --out-channel ${CH_NAME_DATAOUT} ${CHANNEL_DATAOUT},type=push,method=bind \
+  $COMMON_OPTS"
+
+CMD_FILESINK="@pixel_bin_dir@/pixel-sink --id filesink \
+  --ack-channel ${CH_NAME_ACK} ${CHANNEL_ACK},type=push,method=connect \
+  --in-channel ${CH_NAME_DATAOUT} ${CHANNEL_DATAOUT},type=pull,method=connect \
+  $DATA_FILE_OPT $COMMON_OPTS"
+
+CMD_PARMQSERVER="@fairroot_bin_dir@/parmq-server --id parmq-server \
+  --update-channel-name ${CH_NAME_UPDATE} ${CHANNEL_UPDATE},type=rep,method=bind \
+  $PARS_FILE $COMMON_OPTS"
+set +x
+
+# Run Controller ##############################################################
+echo "Starting topology ..."
+
+rm -rf $DATA_FILE # Make sure there is no data file from previous run
+
+for DEVICE in $DEVICES_LIST
+do
+  LOG_FILE="${PWD}/$DEVICE.log"
+  CMD_VAR="CMD_${DEVICE}"
+  PID_VAR="PID_${DEVICE}"
+  printf "%12s: " $DEVICE
+  ${!CMD_VAR} > "$LOG_FILE" 2>&1 &  # Run device
+  printf -v "$PID_VAR" '%s' "$!"
+  echo "PID=$!, LOG=$LOG_FILE"
+done
+
+echo "... topology running."
+
+RC=0
+echo "Waiting for GENERATOR($PID_GENERATOR) to finish ... "
+wait $PID_GENERATOR || { ret=$?; echo "GENERATOR failed with exit code $ret"; RC=$(($RC + $ret)); }
+sleep 1
+echo "... finished (RC=$RC)."
+
+echo "Terminating topology ..."
+kill $PID_TRANSPORTER $PID_MERGER $PID_PARMQSERVER $PID_FILESINK
+for DEVICE in TRANSPORTER MERGER PARMQSERVER FILESINK
+do
+  PID_VAR="PID_${DEVICE}"
+  wait ${!PID_VAR} || {
+    ret=$?
+    echo "*** $DEVICE failed with exit code $ret"
+    RC=$(($RC + $ret))
+    echo "    Last lines of log:"
+    tail -n 50 "${PWD}/$DEVICE.log" | sed -e 's/^/    | /'
+  }
+done
+echo "... terminated (RC=$RC)."
+
+if [[ "$RC" -ne "0" ]]; then
+  exit $RC
+fi
+
+# Test Results ################################################################
+echo "Checking results ..."
+OUTPUT_EVENTS="$(echo "cout<<cbmsim->GetEntries()<<endl;" | @ROOT_EXECUTABLE@ -l -b $DATA_FILE | tail -1)"
+if [[ "$OUTPUT_EVENTS" -eq "$INPUT_EVENTS" ]]
+then
+  echo " ==> There are $OUTPUT_EVENTS/$INPUT_EVENTS events in the data file. :-)"
+else
+  echo " ==> Found only $OUTPUT_EVENTS/$INPUT_EVENTS in data file. :-("
+  exit 1
+fi

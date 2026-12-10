@@ -1,0 +1,46 @@
+#!/bin/bash
+#
+# FairExamples configuration script.
+#
+# Sources the FairRoot configuration for the core environment (ROOT, FairLogger,
+# library paths) and then points VMCWORKDIR at the examples data directory and
+# FAIRLIBDIR at the FairExamples library directory.
+#
+# FAIRROOTPATH (and SIMPATH) are set automatically to the installations this
+# build was configured against, so the environment is complete out of the box.
+# Any value the user already exported takes precedence.
+#
+# This file is configured twice: once for the build tree (so the test scripts can
+# run the examples straight from the build directory) and once for the install
+# prefix.
+#
+
+# Default FAIRROOTPATH to the FairRoot installation this build was configured
+# against, unless the user already provided one.
+if [ -z "$FAIRROOTPATH" ]; then
+  FAIRROOTPATH="@FAIRROOTPATH@"
+fi
+if [ -z "$FAIRROOTPATH" ]; then
+  echo "ERROR: FAIRROOTPATH is not set. Point it to your FairRoot installation." >&2
+  exit 1
+fi
+# Remember the value: the FairRoot configuration script resets FAIRROOTPATH.
+_FAIRROOTPATH_USED="$FAIRROOTPATH"
+
+# Default SIMPATH (fairsoft) if not already set.
+if [ -z "$SIMPATH" ]; then
+  export SIMPATH="@SIMPATH@"
+fi
+
+# Core environment provided by the FairRoot installation
+. "$_FAIRROOTPATH_USED"/bin/FairRootConfig.sh
+
+# FairRootConfig.sh clears FAIRROOTPATH, so restore the value we used to keep the
+# FairRoot installation addressable by the example test scripts.
+export FAIRROOTPATH="$_FAIRROOTPATH_USED"
+
+export FAIR_EXAMPLES_PREFIX="@FAIR_EXAMPLES_PREFIX@"
+export VMCWORKDIR="@VMCWORKDIR@"
+export FAIRLIBDIR="@FAIRLIBDIR@"
+export LD_LIBRARY_PATH="$FAIRLIBDIR":$LD_LIBRARY_PATH
+export DYLD_LIBRARY_PATH="$FAIRLIBDIR":$DYLD_LIBRARY_PATH
